@@ -1,24 +1,27 @@
 """
 File: src/tv5_asym_figs.py
 Phụ trách: TV5 - Huỳnh Hoàng Giang
-Nội dung:
-  1. Kiểm tra tham số điều chế M-QAM - Công thức (9)-(12)
-  2. Hàm tính giới hạn tiệm cận Định lý 1 (23) và Định lý 2 (24)
-  3. Mô phỏng Monte-Carlo xu hướng BER mạng 3 chặng DF
+Nhiệm vụ:
+  1. Kiểm tra tham số điều chế M-QAM - Công thức (9)-(12).
+  2. Viết hàm tính giới hạn tiệm cận Định lý 1 (23) và Định lý 2 (24).
+  3. Xuất 3 đồ thị giải tích + tiệm cận + Monte-Carlo: Hình 2, Hình 3, Hình 4.
 """
 
+from pathlib import Path
 import numpy as np
+import matplotlib
+matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from scipy.special import erfc, erfcx
+from scipy.special import erfcx
 
-# Tọa độ mặc định Kịch bản 1 (Mạng 3 chặng, Mục 5 bài báo)
-USERS_DEFAULT = np.array([
-    [0.0, 0.0],   # U0
-    [0.5, 0.3],   # U1
-    [0.7, 0.2],   # U2
-    [1.0, 0.0]    # U3
-])
-LR_DEFAULT = np.array([0.6, 0.4])
+try:
+    from src.tv1_params import get_scenario_params, ber_multihop
+    from src.tv4_exact import zeta_exact
+    from src.tv6_mc_figs import ber_montecarlo
+except ImportError:
+    from tv1_params import get_scenario_params, ber_multihop
+    from tv4_exact import zeta_exact
+    from tv6_mc_figs import ber_montecarlo
 
 
 def modulation_params(M):
@@ -31,115 +34,159 @@ def modulation_params(M):
     return h, p, W, R, t
 
 
-def Q(x):
-    """Hàm Q Gaussian: Q(x) = 0.5 * erfc(x / sqrt(2))."""
-    return 0.5 * erfc(np.asarray(x, dtype=float) / np.sqrt(2.0))
-
-
-def ber_inst(snr, beta):
-    """BER tức thời Q(sqrt(beta * SNR)) với beta=2 (2-QAM), beta=1 (4-QAM)."""
-    return Q(np.sqrt(beta * snr))
-
-
 def ber_asym_Pm(beta, G_an):
     """
     Công thức (23) - Định lý 1: Giới hạn của zeta(beta, G_an, varrho_an) khi P_{am} -> inf.
     Dùng erfcx(z) = exp(z^2)*erfc(z) để tránh tràn số (NaN) khi G_an lớn:
         exp(beta * G_an / 2) * Q(sqrt(beta * G_an)) = 0.5 * erfcx(sqrt(beta * G_an / 2))
     """
-    G_an = np.asarray(G_an, dtype=float)
-    term = 0.5 * np.sqrt(2.0 * np.pi * beta * G_an) * erfcx(np.sqrt(0.5 * beta * G_an))
-    return 0.5 * (1.0 - term)
+    is_scalar = np.isscalar(beta) and np.isscalar(G_an)
+    b_arr = np.asarray(beta, dtype=float)
+    G_arr = np.asarray(G_an, dtype=float)
+    term = 0.5 * np.sqrt(2.0 * np.pi * b_arr * G_arr) * erfcx(np.sqrt(0.5 * b_arr * G_arr))
+    res = 0.5 * (1.0 - term)
+    return float(res) if is_scalar else res
 
 
 def ber_asym_Im(beta, varrho_an):
     """
     Công thức (24) - Định lý 2: Giới hạn của zeta(beta, G_an, varrho_an) khi I_m -> inf.
     """
-    varrho_an = np.asarray(varrho_an, dtype=float)
-    return 0.5 * (1.0 - np.sqrt(beta / (beta + 2.0 * varrho_an)))
+    is_scalar = np.isscalar(beta) and np.isscalar(varrho_an)
+    b_arr = np.asarray(beta, dtype=float)
+    r_arr = np.asarray(varrho_an, dtype=float)
+    res = 0.5 * (1.0 - np.sqrt(b_arr / (b_arr + 2.0 * r_arr)))
+    return float(res) if is_scalar else res
 
 
-def simulate_ber(Pm_dB, Im_dB, beta, n_samples=100_000, seed=2026,
-                 users=USERS_DEFAULT, licensed_receiver=LR_DEFAULT, tau=3.0, N0=1.0):
-    """Mô phỏng Monte-Carlo BER đầu cuối mạng 3-hop DF theo công thức (6)."""
-    rng = np.random.default_rng(seed)
-    Pm = 10.0 ** (Pm_dB / 10.0)
-    Im = 10.0 ** (Im_dB / 10.0)
-    hop_ber = []
-
-    for hop in range(len(users) - 1):
-        tx = users[hop]
-        rx = users[hop + 1]
-        d_an = np.linalg.norm(tx - rx)
-        d_aL = np.linalg.norm(tx - licensed_receiver)
-
-        # Kênh Rayleigh fading: độ lợi công suất phân bố mũ với trung bình d^(-tau)
-        mean_an = max(d_an, 1e-12) ** (-tau)
-        mean_aL = max(d_aL, 1e-12) ** (-tau)
-        h_an = rng.exponential(mean_an, n_samples)
-        h_aL = rng.exponential(mean_aL, n_samples)
-
-        # Luật điều khiển công suất Underlay & công suất phát cực đại
-        Pa = np.minimum(Im / np.maximum(h_aL, 1e-15), Pm)
-        snr = Pa * h_an / N0
-        hop_ber.append(float(np.mean(ber_inst(snr, beta))))
-
-    # BER đầu cuối theo công thức (6) của bài báo
-    ber_e2e = 0.0
-    N = len(hop_ber)
-    for n in range(N):
-        term = hop_ber[n]
-        for j in range(n + 1, N):
-            term *= (1.0 - 2.0 * hop_ber[j])
-        ber_e2e += term
-    return float(ber_e2e), hop_ber
+def _e2e_exact(beta, rho_an, rho_aL, Pm_N0, Im_N0):
+    """Tính BER đầu cuối chính xác qua công thức (22) và (6)."""
+    eps_an = rho_aL / rho_an
+    G_an = eps_an * Im_N0
+    varrho_an = rho_an / Pm_N0
+    Be_hops = zeta_exact(beta, G_an, varrho_an)
+    return ber_multihop(Be_hops)
 
 
-def plot_tv5_trends(save_dir=None):
-    """Vẽ 2 đồ thị khảo sát xu hướng BER theo Pm/N0 và Im/N0 của TV5."""
-    samples = 100_000
+def _e2e_asym_Pm(beta, rho_an, rho_aL, Im_N0):
+    """Tính sàn lỗi BER đầu cuối khi P_{am} -> inf qua công thức (23) và (6)."""
+    eps_an = rho_aL / rho_an
+    G_an = eps_an * Im_N0
+    Be_hops = ber_asym_Pm(beta, G_an)
+    return ber_multihop(Be_hops)
 
-    # 1. BER theo Pm/N0 (Im/N0 = 15 dB)
-    Pm_values = np.arange(0, 31, 2)
-    plt.figure(figsize=(8, 5))
-    for name, beta in [("2-QAM", 2), ("4-QAM", 1)]:
-        vals = [max(simulate_ber(p_db, 15, beta, samples, seed=2026)[0], 1e-12)
-                for p_db in Pm_values]
-        plt.semilogy(Pm_values, vals, marker="o", label=name)
-    plt.xlabel("Pm/N0 (dB)")
-    plt.ylabel("End-to-end BER")
-    plt.title("BER vs maximum transmit power (Im/N0 = 15 dB)")
-    plt.grid(True, which="both")
-    plt.legend()
-    plt.tight_layout()
-    if save_dir:
-        plt.savefig(f"{save_dir}/tv5_ber_vs_Pm.png", dpi=200)
-    else:
-        plt.show()
 
-    # 2. BER theo Im/N0 (Pm/N0 = 15 dB)
-    Im_values = np.arange(0, 46, 3)
-    plt.figure(figsize=(8, 5))
-    for name, beta in [("2-QAM", 2), ("4-QAM", 1)]:
-        vals = [max(simulate_ber(15, i_db, beta, samples, seed=2026)[0], 1e-12)
-                for i_db in Im_values]
-        plt.semilogy(Im_values, vals, marker="o", label=name)
-    plt.xlabel("Im/N0 (dB)")
-    plt.ylabel("End-to-end BER")
-    plt.title("BER vs maximum interference power (Pm/N0 = 15 dB)")
-    plt.grid(True, which="both")
-    plt.legend()
-    plt.tight_layout()
-    if save_dir:
-        plt.savefig(f"{save_dir}/tv5_ber_vs_Im.png", dpi=200)
-    else:
-        plt.show()
+def _e2e_asym_Im(beta, rho_an, Pm_N0):
+    """Tính mức bão hòa BER đầu cuối khi I_m -> inf qua công thức (24) và (6)."""
+    varrho_an = rho_an / Pm_N0
+    Be_hops = ber_asym_Im(beta, varrho_an)
+    return ber_multihop(Be_hops)
+
+
+def plot_fig2_fig3_fig4(save_dir="figures", n_mc=1_000_000):
+    """Xuất Hình 2, Hình 3 và Hình 4 theo đúng tham số Mục 5 bài báo."""
+    folder = Path(save_dir)
+    folder.mkdir(parents=True, exist_ok=True)
+    prm = get_scenario_params(scenario=1, tau=3.0)
+    rho_an, rho_aL = prm["rho_an"], prm["rho_aL"]
+
+    # ------------------------------------------------------------------
+    # HÌNH 2: BER theo Pm/N0 (0..20 dB), Im/N0 = 15 dB, tau = 3
+    # ------------------------------------------------------------------
+    Pm_dB_grid = np.linspace(0.0, 20.0, 41)
+    Pm_dB_mc = np.arange(0.0, 21.0, 2.0)
+    Im_lin = 10.0 ** (15.0 / 10.0)
+
+    fig, ax = plt.subplots(figsize=(6.8, 4.6))
+    for name, beta, col, ls, mk in [
+        ("2-QAM", 2, "#175478", "-", "o"),
+        ("4-QAM", 1, "#A84917", "--", "s"),
+    ]:
+        ber_ex = [_e2e_exact(beta, rho_an, rho_aL, 10.0 ** (p / 10.0), Im_lin) for p in Pm_dB_grid]
+        ber_as = _e2e_asym_Pm(beta, rho_an, rho_aL, Im_lin)
+        ber_mc = [
+            ber_montecarlo(beta, rho_an, rho_aL, 10.0 ** (p / 10.0), Im_lin, N_mc=n_mc, seed=42)
+            for p in Pm_dB_mc
+        ]
+        ax.semilogy(Pm_dB_grid, ber_ex, color=col, linestyle=ls, lw=1.8, label=f"{name} (Chính xác)")
+        ax.axhline(ber_as, color=col, linestyle=":", lw=1.4, label=f"{name} (Tiệm cận $P_m \\to \\infty$: {ber_as:.4f})")
+        ax.semilogy(Pm_dB_mc, ber_mc, marker=mk, linestyle="none", color=col, mfc="white", ms=5, label=f"{name} (Monte-Carlo)")
+
+    ax.set_xlabel(r"$\mathcal{P}_m/\mathcal{N}_0$ (dB)")
+    ax.set_ylabel("End-to-End BER")
+    ax.set_title(r"Hình 2: BER theo $\mathcal{P}_m/\mathcal{N}_0$ ($\mathcal{I}_m/\mathcal{N}_0 = 15$ dB, $\tau = 3$)")
+    ax.grid(True, which="both", alpha=0.3)
+    ax.legend(fontsize=8)
+    fig.tight_layout()
+    fig.savefig(folder / "fig2.png", dpi=220)
+    plt.close(fig)
+
+    # ------------------------------------------------------------------
+    # HÌNH 3: BER theo Im/N0 (0..44 dB), Pm/N0 = 15 dB, tau = 3
+    # ------------------------------------------------------------------
+    Im_dB_grid = np.linspace(0.0, 44.0, 45)
+    Im_dB_mc = np.arange(0.0, 45.0, 4.0)
+    Pm_lin = 10.0 ** (15.0 / 10.0)
+
+    fig, ax = plt.subplots(figsize=(6.8, 4.6))
+    for name, beta, col, ls, mk in [
+        ("2-QAM", 2, "#175478", "-", "o"),
+        ("4-QAM", 1, "#A84917", "--", "s"),
+    ]:
+        ber_ex = [_e2e_exact(beta, rho_an, rho_aL, Pm_lin, 10.0 ** (i / 10.0)) for i in Im_dB_grid]
+        ber_as = _e2e_asym_Im(beta, rho_an, Pm_lin)
+        ber_mc = [
+            ber_montecarlo(beta, rho_an, rho_aL, Pm_lin, 10.0 ** (i / 10.0), N_mc=n_mc, seed=42)
+            for i in Im_dB_mc
+        ]
+        ax.semilogy(Im_dB_grid, ber_ex, color=col, linestyle=ls, lw=1.8, label=f"{name} (Chính xác)")
+        ax.axhline(ber_as, color=col, linestyle=":", lw=1.4, label=f"{name} (Tiệm cận $\\mathcal{{I}}_m \\to \\infty$: {ber_as:.5f})")
+        ax.semilogy(Im_dB_mc, ber_mc, marker=mk, linestyle="none", color=col, mfc="white", ms=5, label=f"{name} (Monte-Carlo)")
+
+    ax.set_xlabel(r"$\mathcal{I}_m/\mathcal{N}_0$ (dB)")
+    ax.set_ylabel("End-to-End BER")
+    ax.set_title(r"Hình 3: BER theo $\mathcal{I}_m/\mathcal{N}_0$ ($\mathcal{P}_m/\mathcal{N}_0 = 15$ dB, $\tau = 3$)")
+    ax.grid(True, which="both", alpha=0.3)
+    ax.legend(fontsize=8)
+    fig.tight_layout()
+    fig.savefig(folder / "fig3.png", dpi=220)
+    plt.close(fig)
+
+    # ------------------------------------------------------------------
+    # HÌNH 4: BER theo hệ số suy hao tau in {2, 3, 4, 5}, Pm/N0 = 40 dB, Im/N0 = 15 dB
+    # ------------------------------------------------------------------
+    tau_vals = [2.0, 3.0, 4.0, 5.0]
+    Pm40 = 10.0 ** (40.0 / 10.0)
+    Im15 = 10.0 ** (15.0 / 10.0)
+
+    fig, ax = plt.subplots(figsize=(6.8, 4.6))
+    for name, beta, col, ls, mk in [
+        ("2-QAM", 2, "#175478", "-", "o"),
+        ("4-QAM", 1, "#A84917", "--", "s"),
+    ]:
+        ber_ex = []
+        ber_mc = []
+        for tau in tau_vals:
+            p_tau = get_scenario_params(scenario=1, tau=tau)
+            ber_ex.append(_e2e_exact(beta, p_tau["rho_an"], p_tau["rho_aL"], Pm40, Im15))
+            ber_mc.append(ber_montecarlo(beta, p_tau["rho_an"], p_tau["rho_aL"], Pm40, Im15, N_mc=n_mc, seed=42))
+
+        ax.semilogy(tau_vals, ber_ex, color=col, linestyle=ls, lw=1.8, label=f"{name} (Chính xác)")
+        ax.semilogy(tau_vals, ber_mc, marker=mk, linestyle="none", color=col, mfc="white", ms=5.5, label=f"{name} (Monte-Carlo)")
+
+    ax.set_xticks(tau_vals)
+    ax.set_xlabel(r"Hệ số suy hao đường truyền $\tau$")
+    ax.set_ylabel("End-to-End BER")
+    ax.set_title(r"Hình 4: BER theo $\tau$ ($\mathcal{P}_m/\mathcal{N}_0 = 40$ dB, $\mathcal{I}_m/\mathcal{N}_0 = 15$ dB)")
+    ax.grid(True, which="both", alpha=0.3)
+    ax.legend(fontsize=8)
+    fig.tight_layout()
+    fig.savefig(folder / "fig4.png", dpi=220)
+    plt.close(fig)
+    print(f"Đã xuất thành công fig2.png, fig3.png, fig4.png vào thư mục '{save_dir}/'.")
 
 
 if __name__ == "__main__":
     for M in (2, 4):
         print(f"{M}-QAM (h, p, W, R, t):", modulation_params(M))
-    ber_e2e, ber_hops = simulate_ber(15, 15, beta=2, n_samples=100_000)
-    print("BER từng hop (2-QAM, Pm=15dB, Im=15dB):", np.round(ber_hops, 6))
-    print("BER end-to-end:", round(ber_e2e, 6))
+    plot_fig2_fig3_fig4(save_dir="figures", n_mc=1_000_000)
