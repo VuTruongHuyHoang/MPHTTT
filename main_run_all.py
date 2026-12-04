@@ -13,12 +13,12 @@ ROOT_DIR = Path(__file__).resolve().parent
 if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
-from src.tv1_params import get_scenario_params, ber_multihop
-from src.tv2_snr import verify_snr_distribution
-from src.tv3_numint import zeta_numint
-from src.tv4_exact import zeta_exact
-from src.tv5_asym_figs import plot_fig2_fig3_fig4
-from src.tv6_mc_figs import plot_fig5_to_fig10
+from tv1_params import get_scenario_params, ber_multihop
+from tv2_snr import verify_snr_distribution
+from tv3_numint import zeta_numint
+from tv4_exact import zeta_exact
+from tv5_asym_figs import plot_fig2_fig3_fig4
+from tv6_mc_figs import plot_fig5_to_fig10
 
 
 def main():
